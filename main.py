@@ -1,9 +1,11 @@
-import os, logging, datetime
+import os, logging, datetime, json, urllib.request
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import Application, CommandHandler, CallbackQueryHandler, MessageHandler, ContextTypes, filters
 
 logging.basicConfig(level=logging.INFO)
-TOKEN = os.environ.get("BOT_TOKEN", "ВСТАВЬТЕ_ТОКЕН")
+TOKEN = os.environ.get("BOT_TOKEN", "")
+JSONBIN_ID = os.environ.get("JSONBIN_ID", "")
+JSONBIN_KEY = os.environ.get("JSONBIN_KEY", "")
 
 PAIRS = ["1 пара (8:00–9:40)", "2 пара (9:50–11:30)", "3 пара (11:50–13:34)", "4 пара (13:40–15:20)"]
 HOURS = [f"{h:02d}:00" for h in range(6, 24)]
@@ -11,9 +13,40 @@ WEEKDAYS = ["понедельник","вторник","среда","четвер
 
 data = {}
 
+def save_data():
+    if not JSONBIN_ID or not JSONBIN_KEY:
+        return
+    try:
+        payload = {"data": data}
+        req = urllib.request.Request(
+            f"https://api.jsonbin.io/v3/b/{JSONBIN_ID}",
+            data=json.dumps(payload).encode(),
+            headers={"Content-Type":"application/json","X-Master-Key":JSONBIN_KEY,"X-Bin-Versioning":"false"},
+            method="PUT"
+        )
+        urllib.request.urlopen(req, timeout=10)
+    except Exception as e:
+        logging.error(f"save error: {e}")
+
+def load_data():
+    global data
+    if not JSONBIN_ID or not JSONBIN_KEY:
+        return
+    try:
+        req = urllib.request.Request(
+            f"https://api.jsonbin.io/v3/b/{JSONBIN_ID}/latest",
+            headers={"X-Master-Key":JSONBIN_KEY}
+        )
+        resp = json.loads(urllib.request.urlopen(req, timeout=10).read().decode())
+        rec = resp.get("record", {})
+        if "data" in rec:
+            data = rec["data"]
+    except Exception as e:
+        logging.error(f"load error: {e}")
+
 def day_key(chat_id, date=None):
     date = date or datetime.date.today()
-    return (chat_id, date.isoformat())
+    return f"{chat_id}_{date.isoformat()}"
 
 def blank_day(chat_id, date=None):
     date = date or datetime.date.today()
@@ -30,34 +63,36 @@ def blank_day(chat_id, date=None):
             "hours_done": {h: False for h in HOURS},
             "score": "",
             "mood": "",
-            "date": date,
+            "date": date.isoformat(),
         }
+        save_data()
     return data[k]
 
 def render_day(chat_id, date=None):
     d = blank_day(chat_id, date)
-    date = d["date"]
-    wd = WEEKDAYS[date.weekday()]
-    parity = "Числитель" if date.isocalendar()[1] % 2 == 0 else "Знаменатель"
-    text = f"📅 {date.strftime('%d.%m.%Y')}, {wd} — {parity}\n\n🎓 УЧЁБА\n"
+    date_obj = datetime.date.fromisoformat(d["date"])
+    wd = WEEKDAYS[date_obj.weekday()]
+    parity = "Числитель" if date_obj.isocalendar()[1] % 2 == 0 else "Знаменатель"
+    text = f"📅 {date_obj.strftime('%d.%m.%Y')}, {wd} — {parity}\n\n🎓 УЧЁБА\n"
     for p in PAIRS:
-        mark = "☑" if d["pairs_done"][p] else "☐"
-        val = d["pairs"][p] or "нет задач"
+        mark = "☑" if d["pairs_done"].get(p) else "☐"
+        val = d["pairs"].get(p) or "нет задач"
         text += f"{mark} {p}: {val}\n"
     text += "\n⭐ ГЛАВНЫЕ ДЕЛА (3)\n"
     for i in ["1","2","3"]:
-        mark = "☑" if d["goals_done"][i] else "☐"
-        val = d["goals"][i] or "—"
+        mark = "☑" if d["goals_done"].get(i) else "☐"
+        val = d["goals"].get(i) or "—"
         text += f"{mark} {i}. {val}\n"
     text += "\n👤 ЛИЧНОЕ (6:00–23:00)\n"
     for h in HOURS:
-        mark = "☑" if d["hours_done"][h] else "☐"
-        val = d["hours"][h] or "нет задач"
+        mark = "☑" if d["hours_done"].get(h) else "☐"
+        val = d["hours"].get(h) or "нет задач"
         text += f"{mark} {h} — {val}\n"
     text += "\n🔁 ПРИВЫЧКИ\n"
     for i in ["1","2","3","4","5"]:
-        mark = "☑" if d["habits_done"][i] else "☐"
-        text += f"{mark} {d['habits'][i] or f'Привычка {i}'}\n"
+        mark = "☑" if d["habits_done"].get(i) else "☐"
+        hab = d["habits"].get(i) or ("Привычка " + i)
+        text += f"{mark} {hab}\n"
     text += f"\n📊 Оценка дня: {d['score'] or '—'}/10   🙂 Настроение: {d['mood'] or '—'}"
     return text
 
@@ -143,10 +178,12 @@ async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             d["score"] = parts[0]
             d["mood"] = " ".join(parts[1:])
     context.user_data.pop("edit", None)
+    save_data()
     await update.message.reply_text("Сохранено! Обновлённый план:")
     await update.message.reply_text(render_day(chat_id), reply_markup=main_kb())
 
 def main():
+    load_data()
     app = Application.builder().token(TOKEN).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("today", today))
