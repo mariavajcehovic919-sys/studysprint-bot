@@ -95,14 +95,11 @@ def main_kb():
 
 def mark_kb():
     kb = []
-    # пары
     row = []
     for i, p in enumerate(PAIRS):
         row.append(InlineKeyboardButton(f"П{i+1}", callback_data=f"tog_pair_{i}"))
     kb.append(row)
-    # дела
     kb.append([InlineKeyboardButton(f"Д{i}", callback_data=f"tog_goal_{i}") for i in range(1,4)])
-    # привычки
     kb.append([InlineKeyboardButton(f"Пр{i}", callback_data=f"tog_hab_{i}") for i in range(1,6)])
     kb.append([InlineKeyboardButton("⬅️ Назад", callback_data="back")])
     return InlineKeyboardMarkup(kb)
@@ -197,20 +194,6 @@ async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text("Сохранено! Обновлённый план:")
     await update.message.reply_text(render_day(chat_id), reply_markup=main_kb())
 
-async def scheduled(context: ContextTypes.DEFAULT_TYPE):
-    chat_id = context.job.chat_id
-    now = datetime.datetime.now()
-    # утро 6:00 — план на сегодня
-    if now.hour == 6 and now.minute < 5:
-        await context.bot.send_message(chat_id, "☀️ Доброе утро! План на сегодня:")
-        await context.bot.send_message(chat_id, render_day(chat_id), reply_markup=main_kb())
-    # вечер 22:00 — шаблон на завтра
-    if now.hour == 22 and now.minute < 5:
-        tomorrow = datetime.date.today() + datetime.timedelta(days=1)
-        blank_day(chat_id, tomorrow)
-        await context.bot.send_message(chat_id, f"🌙 Шаблон на завтра ({tomorrow.strftime('%d.%m')}):")
-        await context.bot.send_message(chat_id, render_day(chat_id, tomorrow), reply_markup=main_kb())
-
 def main():
     threading.Thread(target=run_web, daemon=True).start()
     app = Application.builder().token(TOKEN).build()
@@ -218,8 +201,6 @@ def main():
     app.add_handler(CommandHandler("today", today))
     app.add_handler(CallbackQueryHandler(button))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, text_handler))
-    # расписание: проверка каждые 5 минут
-    app.job_queue.run_repeating(scheduled, interval=300, first=10)
     app.run_polling()
 
 if __name__ == "__main__":
