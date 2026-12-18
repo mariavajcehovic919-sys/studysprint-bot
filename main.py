@@ -1,12 +1,10 @@
-import os, logging, datetime, json, urllib.request, threading
+import os, logging, datetime, threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import Application, CommandHandler, CallbackQueryHandler, MessageHandler, ContextTypes, filters
 
 logging.basicConfig(level=logging.INFO)
 TOKEN = os.environ.get("BOT_TOKEN", "")
-JSONBIN_ID = os.environ.get("JSONBIN_ID", "")
-JSONBIN_KEY = os.environ.get("JSONBIN_KEY", "")
 
 PAIRS = ["1 пара (8:00–9:40)", "2 пара (9:50–11:30)", "3 пара (11:50–13:34)", "4 пара (13:40–15:20)"]
 HOURS = [f"{h:02d}:00" for h in range(6, 24)]
@@ -14,12 +12,17 @@ WEEKDAYS = ["понедельник","вторник","среда","четвер
 
 data = {}
 
+# --- Веб-заглушка для Render ---
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
         self.send_header("Content-Type", "text/plain")
         self.end_headers()
         self.wfile.write(b"OK")
+    def do_HEAD(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain")
+        self.end_headers()
     def log_message(self, *args):
         pass
 
@@ -28,37 +31,7 @@ def run_web():
     server = HTTPServer(("0.0.0.0", port), Handler)
     server.serve_forever()
 
-def save_data():
-    if not JSONBIN_ID or not JSONBIN_KEY:
-        return
-    try:
-        payload = {"data": data}
-        req = urllib.request.Request(
-            f"https://api.jsonbin.io/v3/b/{JSONBIN_ID}",
-            data=json.dumps(payload).encode(),
-            headers={"Content-Type":"application/json","X-Master-Key":JSONBIN_KEY,"X-Bin-Versioning":"false"},
-            method="PUT"
-        )
-        urllib.request.urlopen(req, timeout=10)
-    except Exception as e:
-        logging.error(f"save error: {e}")
-
-def load_data():
-    global data
-    if not JSONBIN_ID or not JSONBIN_KEY:
-        return
-    try:
-        req = urllib.request.Request(
-            f"https://api.jsonbin.io/v3/b/{JSONBIN_ID}/latest",
-            headers={"X-Master-Key":JSONBIN_KEY}
-        )
-        resp = json.loads(urllib.request.urlopen(req, timeout=10).read().decode())
-        rec = resp.get("record", {})
-        if "data" in rec:
-            data = rec["data"]
-    except Exception as e:
-        logging.error(f"load error: {e}")
-
+# --- Данные ---
 def day_key(chat_id, date=None):
     date = date or datetime.date.today()
     return f"{chat_id}_{date.isoformat()}"
@@ -80,7 +53,6 @@ def blank_day(chat_id, date=None):
             "mood": "",
             "date": date.isoformat(),
         }
-        save_data()
     return data[k]
 
 def render_day(chat_id, date=None):
@@ -118,8 +90,22 @@ def main_kb():
         [InlineKeyboardButton("⏰ Часы", callback_data="edit_hours"),
          InlineKeyboardButton("🔁 Привычки", callback_data="edit_habits")],
         [InlineKeyboardButton("📊 Оценка/настроение", callback_data="edit_mood"),
-         InlineKeyboardButton("🔄 Обновить", callback_data="refresh")],
+         InlineKeyboardButton("✅ Отметить", callback_data="mark_menu")],
     ])
+
+def mark_kb():
+    kb = []
+    # пары
+    row = []
+    for i, p in enumerate(PAIRS):
+        row.append(InlineKeyboardButton(f"П{i+1}", callback_data=f"tog_pair_{i}"))
+    kb.append(row)
+    # дела
+    kb.append([InlineKeyboardButton(f"Д{i}", callback_data=f"tog_goal_{i}") for i in range(1,4)])
+    # привычки
+    kb.append([InlineKeyboardButton(f"Пр{i}", callback_data=f"tog_hab_{i}") for i in range(1,6)])
+    kb.append([InlineKeyboardButton("⬅️ Назад", callback_data="back")])
+    return InlineKeyboardMarkup(kb)
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_id = update.effective_chat.id
@@ -135,7 +121,22 @@ async def button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
     await q.answer()
     chat_id = q.message.chat_id
-    if q.data == "refresh":
+    d = blank_day(chat_id)
+    if q.data == "mark_menu":
+        await q.message.reply_text("Отметьте выполненное:", reply_markup=mark_kb())
+    elif q.data.startswith("tog_pair_"):
+        i = int(q.data.split("_")[-1])
+        d["pairs_done"][PAIRS[i]] = not d["pairs_done"][PAIRS[i]]
+        await q.message.reply_text(render_day(chat_id), reply_markup=main_kb())
+    elif q.data.startswith("tog_goal_"):
+        i = q.data.split("_")[-1]
+        d["goals_done"][i] = not d["goals_done"][i]
+        await q.message.reply_text(render_day(chat_id), reply_markup=main_kb())
+    elif q.data.startswith("tog_hab_"):
+        i = q.data.split("_")[-1]
+        d["habits_done"][i] = not d["habits_done"][i]
+        await q.message.reply_text(render_day(chat_id), reply_markup=main_kb())
+    elif q.data == "back":
         await q.message.reply_text(render_day(chat_id), reply_markup=main_kb())
     elif q.data == "edit_pairs":
         context.user_data["edit"] = "pairs"
@@ -193,18 +194,32 @@ async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             d["score"] = parts[0]
             d["mood"] = " ".join(parts[1:])
     context.user_data.pop("edit", None)
-    save_data()
     await update.message.reply_text("Сохранено! Обновлённый план:")
     await update.message.reply_text(render_day(chat_id), reply_markup=main_kb())
 
+async def scheduled(context: ContextTypes.DEFAULT_TYPE):
+    chat_id = context.job.chat_id
+    now = datetime.datetime.now()
+    # утро 6:00 — план на сегодня
+    if now.hour == 6 and now.minute < 5:
+        await context.bot.send_message(chat_id, "☀️ Доброе утро! План на сегодня:")
+        await context.bot.send_message(chat_id, render_day(chat_id), reply_markup=main_kb())
+    # вечер 22:00 — шаблон на завтра
+    if now.hour == 22 and now.minute < 5:
+        tomorrow = datetime.date.today() + datetime.timedelta(days=1)
+        blank_day(chat_id, tomorrow)
+        await context.bot.send_message(chat_id, f"🌙 Шаблон на завтра ({tomorrow.strftime('%d.%m')}):")
+        await context.bot.send_message(chat_id, render_day(chat_id, tomorrow), reply_markup=main_kb())
+
 def main():
     threading.Thread(target=run_web, daemon=True).start()
-    load_data()
     app = Application.builder().token(TOKEN).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("today", today))
     app.add_handler(CallbackQueryHandler(button))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, text_handler))
+    # расписание: проверка каждые 5 минут
+    app.job_queue.run_repeating(scheduled, interval=300, first=10)
     app.run_polling()
 
 if __name__ == "__main__":
