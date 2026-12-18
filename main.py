@@ -1,4 +1,5 @@
-import os, logging, datetime, json, urllib.request
+import os, logging, datetime, json, urllib.request, threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import Application, CommandHandler, CallbackQueryHandler, MessageHandler, ContextTypes, filters
 
@@ -12,6 +13,20 @@ HOURS = [f"{h:02d}:00" for h in range(6, 24)]
 WEEKDAYS = ["понедельник","вторник","среда","четверг","пятница","суббота","воскресенье"]
 
 data = {}
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain")
+        self.end_headers()
+        self.wfile.write(b"OK")
+    def log_message(self, *args):
+        pass
+
+def run_web():
+    port = int(os.environ.get("PORT", 10000))
+    server = HTTPServer(("0.0.0.0", port), Handler)
+    server.serve_forever()
 
 def save_data():
     if not JSONBIN_ID or not JSONBIN_KEY:
@@ -121,7 +136,7 @@ async def button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await q.answer()
     chat_id = q.message.chat_id
     if q.data == "refresh":
-        await q.edit_message_text(render_day(chat_id), reply_markup=main_kb())
+        await q.message.reply_text(render_day(chat_id), reply_markup=main_kb())
     elif q.data == "edit_pairs":
         context.user_data["edit"] = "pairs"
         await q.message.reply_text("Напишите в формате:\n1 пара: Биология — доклад\n2 пара: ...\n(или /cancel)")
@@ -183,6 +198,7 @@ async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(render_day(chat_id), reply_markup=main_kb())
 
 def main():
+    threading.Thread(target=run_web, daemon=True).start()
     load_data()
     app = Application.builder().token(TOKEN).build()
     app.add_handler(CommandHandler("start", start))
