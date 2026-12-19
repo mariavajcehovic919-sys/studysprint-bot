@@ -1,4 +1,4 @@
-import os, logging, datetime, threading
+import os, logging, datetime, threading, time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import Application, CommandHandler, CallbackQueryHandler, MessageHandler, ContextTypes, filters
@@ -10,9 +10,10 @@ PAIRS = ["1 пара (8:00–9:40)", "2 пара (9:50–11:30)", "3 пара (1
 HOURS = [f"{h:02d}:00" for h in range(6, 24)]
 WEEKDAYS = ["понедельник","вторник","среда","четверг","пятница","суббота","воскресенье"]
 
-data = {}  # ключ: chat_id -> {"mode": ..., "days": {...}}
+data = {}
+sent_flags = {}  # (chat_id, date, type) -> True
 
-# --- Веб-заглушка для Render ---
+# --- Веб-заглушка ---
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
@@ -28,8 +29,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def run_web():
     port = int(os.environ.get("PORT", 10000))
-    server = HTTPServer(("0.0.0.0", port), Handler)
-    server.serve_forever()
+    HTTPServer(("0.0.0.0", port), Handler).serve_forever()
 
 # --- Пользователь и день ---
 def user(chat_id):
@@ -79,55 +79,53 @@ def render_day(chat_id, date=None):
     date_obj = datetime.date.fromisoformat(d["date"])
     wd = WEEKDAYS[date_obj.weekday()]
     mode = d["mode"]
-    head = ""
     if mode == "study":
         parity = "Числитель" if date_obj.isocalendar()[1] % 2 == 0 else "Знаменатель"
-        head = f"📅 {date_obj.strftime('%d.%m.%Y')}, {wd} — {parity}\n\n🎓 УЧЁБА\n"
+        text = f"📅 {date_obj.strftime('%d.%m.%Y')}, {wd} — {parity}\n\n🎓 УЧЁБА\n"
         for p in PAIRS:
             mark = "☑" if d["pairs_done"].get(p) else "☐"
             val = d["pairs"].get(p) or "нет задач"
-            head += f"{mark} {p}: {val}\n"
-        head += "\n⭐ ГЛАВНЫЕ ДЕЛА (3)\n"
+            text += f"{mark} {p}: {val}\n"
+        text += "\n⭐ ГЛАВНЫЕ ДЕЛА (3)\n"
         for i in ["1","2","3"]:
             mark = "☑" if d["goals_done"].get(i) else "☐"
             val = d["goals"].get(i) or "—"
-            head += f"{mark} {i}. {val}\n"
-        head += "\n👤 ЛИЧНОЕ (6:00–23:00)\n"
+            text += f"{mark} {i}. {val}\n"
+        text += "\n👤 ЛИЧНОЕ (6:00–23:00)\n"
         for h in HOURS:
             mark = "☑" if d["hours_done"].get(h) else "☐"
             val = d["hours"].get(h) or "нет задач"
-            head += f"{mark} {h} — {val}\n"
-        head += "\n🔁 ПРИВЫЧКИ\n"
+            text += f"{mark} {h} — {val}\n"
+        text += "\n🔁 ПРИВЫЧКИ\n"
         for i in ["1","2","3","4","5"]:
             mark = "☑" if d["habits_done"].get(i) else "☐"
             hab = d["habits"].get(i) or ("Привычка " + i)
-            head += f"{mark} {hab}\n"
+            text += f"{mark} {hab}\n"
     elif mode == "work":
-        head = f"📅 {date_obj.strftime('%d.%m.%Y')}, {wd} — 💼 РАБОЧИЙ\n"
-        head += "\n⭐ ДЕЛА НА ДЕНЬ (5)\n"
+        text = f"📅 {date_obj.strftime('%d.%m.%Y')}, {wd} — 💼 РАБОЧИЙ\n\n⭐ ДЕЛА НА ДЕНЬ (5)\n"
         for i in ["1","2","3","4","5"]:
             mark = "☑" if d["deals_done"].get(i) else "☐"
             val = d["deals"].get(i) or "—"
-            head += f"{mark} {i}. {val}\n"
-        head += "\n👤 ЛИЧНОЕ (6:00–23:00)\n"
+            text += f"{mark} {i}. {val}\n"
+        text += "\n👤 ЛИЧНОЕ (6:00–23:00)\n"
         for h in HOURS:
             mark = "☑" if d["hours_done"].get(h) else "☐"
             val = d["hours"].get(h) or "нет задач"
-            head += f"{mark} {h} — {val}\n"
-        head += "\n🔁 ПРИВЫЧКИ\n"
+            text += f"{mark} {h} — {val}\n"
+        text += "\n🔁 ПРИВЫЧКИ\n"
         for i in ["1","2","3","4","5"]:
             mark = "☑" if d["habits_done"].get(i) else "☐"
             hab = d["habits"].get(i) or ("Привычка " + i)
-            head += f"{mark} {hab}\n"
-    else:  # todo
-        head = f"📅 {date_obj.strftime('%d.%m.%Y')}, {wd} — ✅ СПИСОК ДЕЛ\n"
-        head += f"\n📌 {d.get('title') or 'Название списка'}\n\n"
+            text += f"{mark} {hab}\n"
+    else:
+        text = f"📅 {date_obj.strftime('%d.%m.%Y')}, {wd} — ✅ СПИСОК ДЕЛ\n"
+        text += f"\n📌 {d.get('title') or 'Название списка'}\n\n"
         for i in [str(k) for k in range(1, 11)]:
             mark = "☑" if d["items_done"].get(i) else "☐"
             val = d["items"].get(i) or "—"
-            head += f"{mark} {i}. {val}\n"
-    head += f"\n📊 Оценка дня: {d.get('score') or '—'}/10   🙂 Настроение: {d.get('mood') or '—'}"
-    return head
+            text += f"{mark} {i}. {val}\n"
+    text += f"\n📊 Оценка дня: {d.get('score') or '—'}/10   🙂 Настроение: {d.get('mood') or '—'}"
+    return text
 
 def main_kb(chat_id):
     mode = (user(chat_id).get("mode") or "study")
@@ -208,10 +206,9 @@ async def button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if q.data.startswith("mode_"):
         mode = q.data.split("_")[1]
         user(chat_id)["mode"] = mode
-        # сбрасываем текущий день, чтобы шаблон перестроился
         user(chat_id)["days"].pop(d["date"], None)
         d = blank_day(chat_id)
-        await q.message.reply_text(f"Режим выбран! Вот ваш план на сегодня:")
+        await q.message.reply_text("Режим выбран! Вот ваш план на сегодня:")
         await q.message.reply_text(render_day(chat_id), reply_markup=main_kb(chat_id))
     elif q.data == "choose_mode":
         await q.message.reply_text("Выберите режим:", reply_markup=mode_kb())
@@ -315,6 +312,53 @@ async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text("Сохранено! Обновлённый план:")
     await update.message.reply_text(render_day(chat_id), reply_markup=main_kb(chat_id))
 
+# --- Расписание (без job_queue, отдельный поток) ---
+def schedule_loop(app):
+    while True:
+        try:
+            now = datetime.datetime.now()
+            h, m = now.hour, now.minute
+            # 6:00 — утренний план
+            if h == 6 and m < 5:
+                for chat_id, u in list(data.items()):
+                    if u.get("mode") is None:
+                        continue
+                    flag = (chat_id, now.date().isoformat(), "morning")
+                    if not sent_flags.get(flag):
+                        sent_flags[flag] = True
+                        app.loop.create_task(
+                            app.bot.send_message(chat_id, "☀️ Доброе утро! План на сегодня:")
+                        )
+                        app.loop.create_task(
+                            app.bot.send_message(chat_id, render_day(chat_id), reply_markup=main_kb(chat_id))
+                        )
+            # 22:00 — шаблон на завтра
+            if h == 22 and m < 5:
+                tomorrow = now.date() + datetime.timedelta(days=1)
+                for chat_id, u in list(data.items()):
+                    if u.get("mode") is None:
+                        continue
+                    flag = (chat_id, now.date().isoformat(), "evening")
+                    if not sent_flags.get(flag):
+                        sent_flags[flag] = True
+                        blank_day(chat_id, tomorrow)
+                        app.loop.create_task(
+                            app.bot.send_message(
+                                chat_id,
+                                f"🌙 Шаблон на завтра ({tomorrow.strftime('%d.%m')}):"
+                            )
+                        )
+                        app.loop.create_task(
+                            app.bot.send_message(
+                                chat_id,
+                                render_day(chat_id, tomorrow),
+                                reply_markup=main_kb(chat_id)
+                            )
+                        )
+        except Exception as e:
+            logging.error(f"schedule error: {e}")
+        time.sleep(60)
+
 def main():
     threading.Thread(target=run_web, daemon=True).start()
     app = Application.builder().token(TOKEN).build()
@@ -322,6 +366,7 @@ def main():
     app.add_handler(CommandHandler("today", today))
     app.add_handler(CallbackQueryHandler(button))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, text_handler))
+    threading.Thread(target=schedule_loop, args=(app,), daemon=True).start()
     app.run_polling()
 
 if __name__ == "__main__":
